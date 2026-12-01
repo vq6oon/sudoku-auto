@@ -3,75 +3,87 @@ set -euo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 cd "$ROOT"
-
-command -v adb >/dev/null || { printf 'Missing adb (Android Platform Tools).\n' >&2; exit 1; }
-command -v python3 >/dev/null || { printf 'Missing python3.\n' >&2; exit 1; }
-command -v tesseract >/dev/null || { printf 'Missing tesseract. Install Tesseract OCR first.\n' >&2; exit 1; }
-python3 -c 'import PIL' >/dev/null 2>&1 || { printf 'Missing Pillow. Install with: python3 -m pip install Pillow\n' >&2; exit 1; }
+for cmd in adb python3 tesseract; do
+  command -v "$cmd" >/dev/null || { printf 'Missing required command: %s\n' "$cmd" >&2; exit 1; }
+done
+python3 -c 'import PIL' >/dev/null 2>&1 || { printf 'Missing Pillow. Install: python3 -m pip install Pillow\n' >&2; exit 1; }
 
 if [[ $# -gt 1 || ( $# -eq 1 && "$1" != "--new-game" ) ]]; then
-  printf 'Usage: ./sudoku.sh [--new-game]\n' >&2
-  exit 2
+  printf 'Usage: ./sudoku.sh [--new-game]\n' >&2; exit 2
 fi
-NEW_GAME=false
-if [[ "${1:-}" == "--new-game" ]]; then NEW_GAME=true; fi
+if [[ "${1:-}" == "--new-game" ]]; then
+  printf 'Mode: choose new game from completion screen\n'
+else
+  printf 'Sudoku helper\n1) Main screen\n2) Puzzle already open\n3) Game Completed screen\n'
+  read -r -p 'Choose screen [1-3]: ' SCREEN_MODE
+fi
 
 mapfile -t DEVICES < <(adb devices | awk 'NR > 1 && $2 == "device" {print $1}')
 if [[ ${#DEVICES[@]} -ne 1 ]]; then
-  printf 'Expected exactly one authorized ADB device; found %d.\n' "${#DEVICES[@]}" >&2
-  adb devices -l >&2
-  exit 1
+  printf 'Need exactly one authorized ADB device; found %d.\n' "${#DEVICES[@]}" >&2
+  adb devices -l >&2; exit 1
 fi
 SERIAL="${DEVICES[0]}"
-SCREEN="${TMPDIR:-/tmp}/sudoku-auto-${SERIAL}.png"
+TMP="${TMPDIR:-/tmp}/sudoku-auto-${SERIAL}"
+SCREEN="$TMP.png"
 
-if [[ "$NEW_GAME" == true ]]; then
+if [[ "${1:-}" == "--new-game" ]]; then SCREEN_MODE=3; fi
+case "$SCREEN_MODE" in
+  1) MENU_TAP_Y=1945 ;;
+  2) MENU_TAP_Y= ;;
+  3) MENU_TAP_Y=2071 ;;
+  *) printf 'Choose 1, 2, or 3.\n' >&2; exit 2 ;;
+esac
+
+if [[ "$SCREEN_MODE" == 1 || "$SCREEN_MODE" == 3 ]]; then
   adb -s "$SERIAL" exec-out screencap -p > "$SCREEN"
   GAME_TEXT="$(tesseract "$SCREEN" stdout --psm 11 2>/dev/null || true)"
-  if ! grep -Eqi 'Game Completed' <<< "$GAME_TEXT"; then
-    printf 'Not on Game Completed screen; --new-game refuses to interrupt active game.\n' >&2
-    exit 2
+  if [[ "$SCREEN_MODE" == 1 ]] && ! grep -Eqi 'Sudoku.com|Daily Challenge|Continue Game|All-Time Best Score|New Game' <<< "$GAME_TEXT"; then
+    printf 'Main screen not detected; cancel.\n' >&2; exit 2
   fi
-  printf 'Opening New Game menu...\n'
-  adb -s "$SERIAL" shell input tap 540 2071
-  sleep 0.5
-  MENU_SCREEN="${TMPDIR:-/tmp}/sudoku-auto-menu-${SERIAL}.png"
-  adb -s "$SERIAL" exec-out screencap -p > "$MENU_SCREEN"
-  MENU_TEXT="$(tesseract "$MENU_SCREEN" stdout --psm 11 2>/dev/null || true)"
-  if ! grep -Eqi 'Extreme' <<< "$MENU_TEXT"; then
-    printf 'Extreme difficulty menu not detected; stopping before selection.\n' >&2
-    exit 2
+  if [[ "$SCREEN_MODE" == 3 ]] && ! grep -Eqi 'Game Completed|Best Score|Statistics|New Game' <<< "$GAME_TEXT"; then
+    printf 'Game Completed screen not detected; cancel.\n' >&2; exit 2
   fi
-  printf 'Selecting Extreme...\n'
-  adb -s "$SERIAL" shell input tap 540 2070
-  sleep 0.7
-  adb -s "$SERIAL" exec-out screencap -p > "$SCREEN"
-  NEW_TEXT="$(tesseract "$SCREEN" stdout --psm 11 2>/dev/null || true)"
-  if ! grep -Eqi 'Extreme' <<< "$NEW_TEXT" || ! grep -q '0/3' <<< "$NEW_TEXT"; then
-    printf 'Extreme puzzle not verified; stopping before solve/input.\n' >&2
-    exit 2
+  if grep -Eqi 'Pause' <<< "$GAME_TEXT"; then
+    printf 'Resuming paused puzzle...\n'
+    adb -s "$SERIAL" shell input tap 540 1716
+    sleep 0.4
+    adb -s "$SERIAL" exec-out screencap -p > "$SCREEN"
+    GAME_TEXT="$(tesseract "$SCREEN" stdout --psm 11 2>/dev/null || true)"
+  fi
+  if grep -Eqi 'Extreme' <<< "$GAME_TEXT" && grep -q '0/3' <<< "$GAME_TEXT"; then
+    printf 'Puzzle already active; not opening New Game.\n'
+  else
+    printf 'Opening New Game difficulty menu...\n'
+    MENU_POINT="$(python3 "$ROOT/sudoku.py" --find-text "$SCREEN" 'New Game')"
+    read -r X Y <<< "$MENU_POINT"
+    adb -s "$SERIAL" shell input tap "$X" "$Y"
+    sleep 0.4
+    MENU_SCREEN="$TMP-menu.png"
+    adb -s "$SERIAL" exec-out screencap -p > "$MENU_SCREEN"
+    MENU_POINT="$(python3 "$ROOT/sudoku.py" --find-text "$MENU_SCREEN" 'Extreme')"
+    read -r X Y <<< "$MENU_POINT"
+    printf 'Selecting Extreme at (%s,%s)...\n' "$X" "$Y"
+    adb -s "$SERIAL" shell input tap "$X" "$Y"
+    sleep 0.6
   fi
 fi
 
 adb -s "$SERIAL" exec-out screencap -p > "$SCREEN"
-printf 'Screenshot saved: %s\n' "$SCREEN"
+GAME_TEXT="$(tesseract "$SCREEN" stdout --psm 11 2>/dev/null || true)"
+if ! grep -Eqi 'Extreme' <<< "$GAME_TEXT" || ! grep -q '0/3' <<< "$GAME_TEXT"; then
+  printf 'Active Extreme puzzle not verified; stopping before solving.\n' >&2; exit 2
+fi
 
-# Defaults calibrated on this user's 1080x2400 layout. Override for other layouts.
 read -r -a BOARD_BOUNDS <<< "${SUDOKU_BOARD_BOUNDS:-14 458 1066 1510}"
 read -r -a PAD_BOUNDS <<< "${SUDOKU_PAD_BOUNDS:-58 1944 1028 2028}"
 if [[ ${#BOARD_BOUNDS[@]} -ne 4 || ${#PAD_BOUNDS[@]} -ne 4 ]]; then
-  printf 'Bounds must each contain four integers. Set SUDOKU_BOARD_BOUNDS and SUDOKU_PAD_BOUNDS.\n' >&2
-  exit 2
+  printf 'Bounds need four integers each.\n' >&2; exit 2
 fi
-
 ARGS=(--image "$SCREEN" --ocr-bounds "${BOARD_BOUNDS[@]}" --bounds "${BOARD_BOUNDS[@]}" --pad-bounds "${PAD_BOUNDS[@]}" --serial "$SERIAL")
-printf 'Using board bounds: %s; keypad bounds: %s\n' "${BOARD_BOUNDS[*]}" "${PAD_BOUNDS[*]}"
-printf '\nDry run: review OCR grid, solution, and tap coordinates.\n\n'
+printf 'OCR + dry-run preview. Check clues and coordinates.\n\n'
 python3 "$ROOT/sudoku.py" "${ARGS[@]}" --dry-run
-printf '\nIf grid and taps look correct, press Enter to fill phone. Type anything to cancel.\n'
+printf '\nPress Enter to fill puzzle, or type anything to cancel.\n'
 read -r -p '> ' CONFIRM
-if [[ -n "$CONFIRM" ]]; then
-  printf 'Cancelled; no phone input sent.\n'
-  exit 0
-fi
+if [[ -n "$CONFIRM" ]]; then printf 'Cancelled; no input sent.\n'; exit 0; fi
 python3 "$ROOT/sudoku.py" "${ARGS[@]}" --delay "${SUDOKU_DELAY:-0.2}" --confirm

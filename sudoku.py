@@ -120,6 +120,32 @@ def number_pad_coordinate(value, bounds):
     return (round(left + (value - .5) * (right - left) / 9), round((top + bottom) / 2))
 
 
+def build_input_script(grid, answer, board_bounds, pad_bounds=None, delay=0.12):
+    """Build one Android-shell command to input all blank cells with minimal ADB overhead."""
+    if delay < 0:
+        raise ValueError("delay cannot be negative")
+    blanks = [(r, c) for r in range(9) for c in range(9) if grid[r][c] == 0]
+    cell_points = tap_coordinates(grid, board_bounds)
+    commands = []
+    for (r, c), (x, y) in zip(blanks, cell_points):
+        commands.append(f"input tap {x} {y}")
+        value = answer[r][c]
+        if pad_bounds:
+            px, py = number_pad_coordinate(value, pad_bounds)
+            commands.append(f"input tap {px} {py}")
+        else:
+            commands.append(f"input text {value}")
+        if delay:
+            commands.append(f"sleep {delay:.3f}")
+    # One shell invocation per batch instead of two ADB processes for every blank.
+    # Split batch every 16 blanks to keep Android shell command within safe size.
+    per_blank = 3 if delay else 2
+    batch_size = max(1, min(16, 400 // per_blank))
+    chunks = [" && ".join(commands[i:i + batch_size * per_blank])
+              for i in range(0, len(commands), batch_size * per_blank)]
+    return chunks
+
+
 def connected_device(serial=None):
     output = subprocess.run(["adb", "devices"], check=True, capture_output=True, text=True).stdout
     devices = [line.split()[0] for line in output.splitlines()[1:] if "\tdevice" in line]
@@ -187,14 +213,15 @@ def main():
         parser.error("input disabled; inspect output, then add --confirm")
     serial = connected_device(args.serial)
     print(f"Entering {len(blanks)} values on {serial}; Ctrl-C stops.")
-    for (r, c), (x, y) in zip(blanks, coords):
-        adb(serial, "shell", "input", "tap", str(x), str(y))
-        if args.pad_bounds:
-            px, py = number_pad_coordinate(answer[r][c], args.pad_bounds)
-            adb(serial, "shell", "input", "tap", str(px), str(py))
-        else:
+    if args.pad_bounds:
+        scripts = build_input_script(grid, answer, args.bounds, args.pad_bounds, args.delay)
+        for script in scripts:
+            subprocess.run(["adb", "-s", serial, "shell", script], check=True)
+    else:
+        for (r, c), (x, y) in zip(blanks, coords):
+            adb(serial, "shell", "input", "tap", str(x), str(y))
             adb(serial, "shell", "input", "text", str(answer[r][c]))
-        time.sleep(args.delay)
+            time.sleep(args.delay)
     print("Finished; check Sudoku screen.")
     return 0
 

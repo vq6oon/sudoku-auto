@@ -1,6 +1,6 @@
 import unittest
 
-from sudoku import solve, tap_coordinates, number_pad_coordinate, read_grid_from_image
+from sudoku import solve, tap_coordinates, number_pad_coordinate, read_grid_from_image, build_input_script
 
 
 class SolverTests(unittest.TestCase):
@@ -72,6 +72,18 @@ class CoordinateTests(unittest.TestCase):
         bounds = (100, 200, 550, 300)
         self.assertEqual(number_pad_coordinate(1, bounds), (125, 250))
         self.assertEqual(number_pad_coordinate(9, bounds), (525, 250))
+
+
+class InputScriptTests(unittest.TestCase):
+    def test_batches_cell_and_keypad_taps_into_single_shell_script(self):
+        puzzle = [[0] * 9 for _ in range(9)]
+        answer = [[1] * 9 for _ in range(9)]
+        script = build_input_script(puzzle, answer, (0, 0, 90, 90), (0, 100, 90, 110), 0)
+        self.assertEqual(len(script), 6)
+        self.assertEqual(script[0].count("input tap"), 32)
+        self.assertIn("input tap 5 5 && input tap 5 105", script[0])
+        self.assertEqual(script[-1].count("input tap"), 2)
+        self.assertTrue(script[-1].endswith("input tap 85 85 && input tap 5 105"))
 
 
 if __name__ == "__main__":

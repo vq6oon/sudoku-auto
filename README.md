@@ -18,25 +18,18 @@ adb devices -l
 
 Use `--serial` if multiple devices attached.
 
-## Run
-
-Take phone screenshot and locate Sudoku board bounds in original screenshot pixel coordinates:
-
-```sh
-adb exec-out screencap -p > screen.png
-```
-
-Use directly on this Sudoku layout:
+## One-command flow
 
 ```sh
 ./sudoku.sh
 ```
 
-Use `./sudoku.sh --new-game` only from the app's Game Completed screen; it opens the difficulty menu, picks Extreme, verifies new puzzle screen, then shows dry-run before filling. It refuses to replace an active game.
+1. Choose `Main screen`, `Puzzle already open`, or `Game Completed screen`.
+2. Main/complete mode opens the New Game difficulty sheet and taps measured Extreme row. Active puzzle mode does not change puzzle.
+3. Tool verifies Extreme difficulty, OCRs puzzle, prints solution and taps. Press Enter after review; type anything to cancel.
 
-The wrapper uses calibrated bounds for the tested 1080×2400 layout, captures screenshot, runs OCR and dry-run, then waits. Press Enter only after checking OCR grid, solution, and coordinates; type anything to cancel. For another screen layout, set `SUDOKU_BOARD_BOUNDS='left top right bottom'` and `SUDOKU_PAD_BOUNDS='left top right bottom'` before running. It expects horizontal 1–9 keypad.
+Use `./sudoku.sh --new-game` as shortcut for completed-screen mode. It refuses unexpected screens. Input delay defaults to 0.2 s per cell (`SUDOKU_DELAY=0.3 ./sudoku.sh` slows it). `SUDOKU_BOARD_BOUNDS` and `SUDOKU_PAD_BOUNDS` override calibrated 1080×2400 layout; keypad must be horizontal 1–9.
 
-Manual-grid dry run (81 digits, row-major, 0 = blank):
 
 ```sh
 python sudoku.py --grid 530070000600195000098000060800060003400803001700020006060000280000419005000080079 --bounds LEFT TOP RIGHT BOTTOM --dry-run
