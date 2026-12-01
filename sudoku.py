@@ -1,0 +1,188 @@
+#!/usr/bin/env python3
+"""Solve Sudoku from phone screenshot or 81 digits; optionally enter answers via ADB."""
+import argparse
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+
+def solve(grid):
+    if len(grid) != 9 or any(len(row) != 9 for row in grid):
+        raise ValueError("grid must be 9x9")
+    board = [row[:] for row in grid]
+    for r in range(9):
+        for c in range(9):
+            if not isinstance(board[r][c], int) or board[r][c] not in range(10):
+                raise ValueError("cells must be integers 0..9")
+    for i in range(9):
+        row_values = [value for value in board[i] if value]
+        col_values = [board[r][i] for r in range(9) if board[r][i]]
+        if len(row_values) != len(set(row_values)) or len(col_values) != len(set(col_values)):
+            return None
+    for box_row in range(0, 9, 3):
+        for box_col in range(0, 9, 3):
+            values = [board[r][c] for r in range(box_row, box_row + 3)
+                      for c in range(box_col, box_col + 3) if board[r][c]]
+            if len(values) != len(set(values)):
+                return None
+
+    def search():
+        choice = None
+        for r in range(9):
+            for c in range(9):
+                if board[r][c]:
+                    continue
+                used = set(board[r]) | {board[i][c] for i in range(9)}
+                used |= {board[i][j] for i in range(r // 3 * 3, r // 3 * 3 + 3)
+                         for j in range(c // 3 * 3, c // 3 * 3 + 3)}
+                options = [n for n in range(1, 10) if n not in used]
+                if not options:
+                    return False
+                if choice is None or len(options) < len(choice[2]):
+                    choice = (r, c, options)
+        if choice is None:
+            return True
+        r, c, options = choice
+        for value in options:
+            board[r][c] = value
+            if search():
+                return True
+        board[r][c] = 0
+        return False
+
+    return board if search() else None
+
+
+def read_grid_from_image(image_path, bounds):
+    """OCR board crop from screenshot; bounds use screenshot pixel coordinates."""
+    try:
+        from PIL import Image, ImageOps
+    except ImportError as exc:
+        raise RuntimeError("Install Pillow: python -m pip install Pillow") from exc
+    left, top, right, bottom = bounds
+    if right <= left or bottom <= top:
+        raise ValueError("invalid board bounds")
+    image = Image.open(image_path).convert("L").crop((left, top, right, bottom))
+    if image.width < 90 or image.height < 90:
+        raise ValueError("board crop too small")
+    grid = []
+    for r in range(9):
+        row = []
+        for c in range(9):
+            x0, x1 = round(c * image.width / 9), round((c + 1) * image.width / 9)
+            y0, y1 = round(r * image.height / 9), round((r + 1) * image.height / 9)
+            cell = image.crop((x0, y0, x1, y1))
+            mx, my = max(1, cell.width // 7), max(1, cell.height // 7)
+            cell = ImageOps.autocontrast(cell.crop((mx, my, cell.width - mx, cell.height - my))).resize((120, 120))
+            result = subprocess.run(
+                ["tesseract", "stdin", "stdout", "--psm", "10", "-c", "tessedit_char_whitelist=123456789"],
+                input=_png_bytes(cell), capture_output=True, check=True,
+            ).stdout.decode(errors="replace").strip()
+            row.append(int(result[0]) if result and result[0] in "123456789" else 0)
+        grid.append(row)
+    return grid
+
+
+def _png_bytes(image):
+    import io
+    stream = io.BytesIO()
+    image.save(stream, format="PNG")
+    return stream.getvalue()
+
+
+def tap_coordinates(grid, bounds):
+    """Get centers for blank cells; bounds=(left, top, right, bottom)."""
+    left, top, right, bottom = bounds
+    if right <= left or bottom <= top:
+        raise ValueError("invalid board bounds")
+    return [(round(left + (c + .5) * (right - left) / 9),
+             round(top + (r + .5) * (bottom - top) / 9))
+            for r in range(9) for c in range(9) if grid[r][c] == 0]
+
+
+def number_pad_coordinate(value, bounds):
+    """Center coordinate for digit buttons 1..9 laid out left-to-right."""
+    left, top, right, bottom = bounds
+    if value not in range(1, 10) or right <= left or bottom <= top:
+        raise ValueError("invalid digit or number-pad bounds")
+    return (round(left + (value - .5) * (right - left) / 9), round((top + bottom) / 2))
+
+
+def connected_device(serial=None):
+    output = subprocess.run(["adb", "devices"], check=True, capture_output=True, text=True).stdout
+    devices = [line.split()[0] for line in output.splitlines()[1:] if "\tdevice" in line]
+    if serial and serial not in devices:
+        raise RuntimeError(f"ADB device not connected: {serial}")
+    if not serial and len(devices) != 1:
+        raise RuntimeError(f"Expected one ADB device, found {devices}")
+    return serial or devices[0]
+
+
+def adb(serial, *args):
+    subprocess.run(["adb", "-s", serial, *args], check=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--grid", help="81 digits row-major; 0 marks empty cells")
+    source.add_argument("--image", type=Path, help="phone screenshot file; requires Pillow and tesseract")
+    parser.add_argument("--ocr-bounds", nargs=4, type=int, metavar=("LEFT", "TOP", "RIGHT", "BOTTOM"),
+                        help="board bounds in screenshot pixel coordinates")
+    parser.add_argument("--bounds", nargs=4, type=int, required=True,
+                        metavar=("LEFT", "TOP", "RIGHT", "BOTTOM"), help="board bounds in phone pixels for taps")
+    parser.add_argument("--pad-bounds", nargs=4, type=int,
+                        metavar=("LEFT", "TOP", "RIGHT", "BOTTOM"), help="digit pad bounds; buttons 1..9 horizontal")
+    parser.add_argument("--serial", help="ADB serial; auto-select only device if omitted")
+    parser.add_argument("--dry-run", action="store_true", help="print solution and taps; send no phone input")
+    parser.add_argument("--confirm", action="store_true", help="required before sending phone input")
+    parser.add_argument("--delay", type=float, default=.08, help="seconds between cell inputs")
+    args = parser.parse_args()
+    if args.delay < 0:
+        parser.error("--delay cannot be negative")
+    if args.grid:
+        if len(args.grid) != 81 or not args.grid.isascii() or not args.grid.isdigit():
+            parser.error("--grid must contain exactly 81 digits (0 means blank)")
+        grid = [[int(args.grid[r * 9 + c]) for c in range(9)] for r in range(9)]
+    else:
+        if not args.ocr_bounds:
+            parser.error("--ocr-bounds required with --image")
+        try:
+            grid = read_grid_from_image(args.image, args.ocr_bounds)
+        except (OSError, RuntimeError, subprocess.CalledProcessError, ValueError) as exc:
+            parser.error(f"OCR failed: {exc}")
+        print("OCR grid; verify each clue before phone input:")
+        for row in grid:
+            print("".join(map(str, row)))
+    answer = solve(grid)
+    if answer is None:
+        print("Invalid or unsolvable Sudoku (OCR may have misread a clue)", file=sys.stderr)
+        return 2
+    blanks = [(r, c) for r in range(9) for c in range(9) if not grid[r][c]]
+    coords = tap_coordinates(grid, args.bounds)
+    print("Solution:")
+    for row in answer:
+        print("".join(map(str, row)))
+    if args.dry_run:
+        for (r, c), (x, y) in zip(blanks, coords):
+            print(f"row={r+1} col={c+1} value={answer[r][c]} tap=({x},{y})")
+        return 0
+    if not args.confirm:
+        parser.error("input disabled; inspect output, then add --confirm")
+    serial = connected_device(args.serial)
+    print(f"Entering {len(blanks)} values on {serial}; Ctrl-C stops.")
+    for (r, c), (x, y) in zip(blanks, coords):
+        adb(serial, "shell", "input", "tap", str(x), str(y))
+        if args.pad_bounds:
+            px, py = number_pad_coordinate(answer[r][c], args.pad_bounds)
+            adb(serial, "shell", "input", "tap", str(px), str(py))
+        else:
+            adb(serial, "shell", "input", "text", str(answer[r][c]))
+        time.sleep(args.delay)
+    print("Finished; check Sudoku screen.")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
