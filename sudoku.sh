@@ -35,11 +35,14 @@ case "$SCREEN_MODE" in
   *) printf 'Choose 1, 2, or 3.\n' >&2; exit 2 ;;
 esac
 
+GRID_OVERRIDE="${SUDOKU_GRID_OVERRIDE:-}"
+
 if [[ "$SCREEN_MODE" == 2 ]]; then
+  if [[ -z "$GRID_OVERRIDE" ]]; then
   adb -s "$SERIAL" exec-out screencap -p > "$SCREEN"
   GAME_TEXT="$(tesseract "$SCREEN" stdout --psm 11 2>/dev/null || true)"
   if grep -Eqi 'Pause' <<< "$GAME_TEXT"; then
-    printf 'Paused-game overlay found; tap Resume Game.\n'
+    printf 'Paused-game overlay found; resuming...\n'
     MENU_POINT="$(python3 "$ROOT/sudoku.py" --find-text "$SCREEN" 'Resume')"
     read -r X Y <<< "$MENU_POINT"
     adb -s "$SERIAL" shell input tap "$X" "$Y"
@@ -49,13 +52,21 @@ if [[ "$SCREEN_MODE" == 2 ]]; then
   fi
   if grep -Eq '0/[0-9]+' <<< "$GAME_TEXT"; then
     if grep -Eqi 'Extreme' <<< "$GAME_TEXT"; then
-      printf 'Active Extreme puzzle detected; keeping current game.\n'
+      printf 'Extreme puzzle active; keeping it.\n'
     else
-      printf 'Active non-Extreme puzzle detected. Replace it with a new Extreme game? [y/N] '
+      printf 'Current puzzle is not Extreme. Replace it with new Extreme? [y/N] '
       read -r OVERWRITE
       if [[ "$OVERWRITE" != "y" && "$OVERWRITE" != "Y" ]]; then
         printf 'Keeping current puzzle; no input sent.\n'
         exit 0
+      fi
+      printf 'Returning to main screen...\n'
+      adb -s "$SERIAL" shell input tap 76 170
+      sleep 0.5
+      adb -s "$SERIAL" exec-out screencap -p > "$SCREEN"
+      GAME_TEXT="$(tesseract "$SCREEN" stdout --psm 11 2>/dev/null || true)"
+      if ! grep -Eqi 'Sudoku.com|Daily Challenge|All-Time Best Score' <<< "$GAME_TEXT"; then
+        printf 'Main screen not verified after back; stopping.\n' >&2; exit 2
       fi
       MENU_POINT="$(python3 "$ROOT/sudoku.py" --find-text "$SCREEN" 'New Game')"
       read -r X Y <<< "$MENU_POINT"
@@ -67,10 +78,8 @@ if [[ "$SCREEN_MODE" == 2 ]]; then
       read -r X Y <<< "$MENU_POINT"
       adb -s "$SERIAL" shell input tap "$X" "$Y"
       sleep 0.6
-      adb -s "$SERIAL" exec-out screencap -p > "$SCREEN"
-      GAME_TEXT="$(tesseract "$SCREEN" stdout --psm 11 2>/dev/null || true)"
     fi
-  elif grep -Eqi 'New Game|Continue Game|Daily Challenge|All-Time Best Score' <<< "$GAME_TEXT"; then
+  elif grep -Eqi 'Sudoku.com|Daily Challenge|All-Time Best Score' <<< "$GAME_TEXT"; then
     MENU_POINT="$(python3 "$ROOT/sudoku.py" --find-text "$SCREEN" 'New Game')"
     read -r X Y <<< "$MENU_POINT"
     adb -s "$SERIAL" shell input tap "$X" "$Y"
@@ -81,10 +90,14 @@ if [[ "$SCREEN_MODE" == 2 ]]; then
     read -r X Y <<< "$MENU_POINT"
     adb -s "$SERIAL" shell input tap "$X" "$Y"
     sleep 0.6
-    adb -s "$SERIAL" exec-out screencap -p > "$SCREEN"
-    GAME_TEXT="$(tesseract "$SCREEN" stdout --psm 11 2>/dev/null || true)"
   else
     printf 'Unrecognized screen; stopping without input.\n' >&2; exit 2
+  fi
+  adb -s "$SERIAL" exec-out screencap -p > "$SCREEN"
+  GAME_TEXT="$(tesseract "$SCREEN" stdout --psm 11 2>/dev/null || true)"
+  if ! grep -Eqi 'Extreme' <<< "$GAME_TEXT" || ! grep -Eq '0/[0-9]+' <<< "$GAME_TEXT"; then
+    printf 'New Extreme puzzle not verified; stopping before OCR/input.\n' >&2; exit 2
+  fi
   fi
 fi
 
@@ -98,7 +111,6 @@ if [[ "$SCREEN_MODE" == 1 || "$SCREEN_MODE" == 3 ]]; then
     printf 'Game Completed screen not detected; cancel.\n' >&2; exit 2
   fi
   if grep -Eqi 'Pause' <<< "$GAME_TEXT"; then
-    printf 'Paused-game overlay found; tap Resume Game.\n'
     MENU_POINT="$(python3 "$ROOT/sudoku.py" --find-text "$SCREEN" 'Resume')"
     read -r X Y <<< "$MENU_POINT"
     adb -s "$SERIAL" shell input tap "$X" "$Y"
@@ -106,36 +118,43 @@ if [[ "$SCREEN_MODE" == 1 || "$SCREEN_MODE" == 3 ]]; then
     adb -s "$SERIAL" exec-out screencap -p > "$SCREEN"
     GAME_TEXT="$(tesseract "$SCREEN" stdout --psm 11 2>/dev/null || true)"
   fi
-  if grep -Eqi 'Extreme' <<< "$GAME_TEXT" && grep -q '0/3' <<< "$GAME_TEXT"; then
-    printf 'Puzzle already active; not opening New Game.\n'
-  else
-    printf 'Opening New Game difficulty menu...\n'
+  if grep -Eq '0/[0-9]+' <<< "$GAME_TEXT" && ! grep -Eqi 'Game Completed' <<< "$GAME_TEXT"; then
+    printf 'Active puzzle detected; refusing to replace it in this mode. Use mode 2.\n' >&2; exit 2
+  fi
+  if [[ "$SCREEN_MODE" == 1 ]]; then
     MENU_POINT="$(python3 "$ROOT/sudoku.py" --find-text "$SCREEN" 'New Game')"
     read -r X Y <<< "$MENU_POINT"
-    adb -s "$SERIAL" shell input tap "$X" "$Y"
-    sleep 0.4
-    MENU_SCREEN="$TMP-menu.png"
-    adb -s "$SERIAL" exec-out screencap -p > "$MENU_SCREEN"
-    MENU_POINT="$(python3 "$ROOT/sudoku.py" --find-text "$MENU_SCREEN" 'Extreme')"
-    read -r X Y <<< "$MENU_POINT"
-    printf 'Selecting Extreme at (%s,%s)...\n' "$X" "$Y"
-    adb -s "$SERIAL" shell input tap "$X" "$Y"
-    sleep 0.6
+  else
+    # Results screen New Game button is fixed in the app layout; OCR often misses this label.
+    X=540
+    Y=2071
+  fi
+  adb -s "$SERIAL" shell input tap "$X" "$Y"
+  sleep 0.4
+  MENU_SCREEN="$TMP-menu.png"
+  adb -s "$SERIAL" exec-out screencap -p > "$MENU_SCREEN"
+  MENU_POINT="$(python3 "$ROOT/sudoku.py" --find-text "$MENU_SCREEN" 'Extreme')"
+  read -r X Y <<< "$MENU_POINT"
+  adb -s "$SERIAL" shell input tap "$X" "$Y"
+  sleep 0.6
+  adb -s "$SERIAL" exec-out screencap -p > "$SCREEN"
+  GAME_TEXT="$(tesseract "$SCREEN" stdout --psm 11 2>/dev/null || true)"
+  if ! grep -Eqi 'Extreme' <<< "$GAME_TEXT" || ! grep -Eq '0/[0-9]+' <<< "$GAME_TEXT"; then
+    printf 'New Extreme puzzle not verified; stopping before OCR/input.\n' >&2; exit 2
   fi
 fi
-
-adb -s "$SERIAL" exec-out screencap -p > "$SCREEN"
-GAME_TEXT="$(tesseract "$SCREEN" stdout --psm 11 2>/dev/null || true)"
-if ! grep -Eqi 'Extreme' <<< "$GAME_TEXT" || ! grep -q '0/3' <<< "$GAME_TEXT"; then
-  printf 'Active Extreme puzzle not verified; stopping before solving.\n' >&2; exit 2
-fi
-
 read -r -a BOARD_BOUNDS <<< "${SUDOKU_BOARD_BOUNDS:-14 458 1066 1510}"
 read -r -a PAD_BOUNDS <<< "${SUDOKU_PAD_BOUNDS:-58 1944 1028 2028}"
 if [[ ${#BOARD_BOUNDS[@]} -ne 4 || ${#PAD_BOUNDS[@]} -ne 4 ]]; then
   printf 'Bounds need four integers each.\n' >&2; exit 2
 fi
 ARGS=(--image "$SCREEN" --ocr-bounds "${BOARD_BOUNDS[@]}" --bounds "${BOARD_BOUNDS[@]}" --pad-bounds "${PAD_BOUNDS[@]}" --serial "$SERIAL")
+if [[ -n "$GRID_OVERRIDE" ]]; then
+  if [[ ${#GRID_OVERRIDE} -ne 81 || ! "$GRID_OVERRIDE" =~ ^[0-9]{81}$ ]]; then
+    printf 'SUDOKU_GRID_OVERRIDE must be exactly 81 digits.\n' >&2; exit 2
+  fi
+  ARGS=(--grid "$GRID_OVERRIDE" --bounds "${BOARD_BOUNDS[@]}" --pad-bounds "${PAD_BOUNDS[@]}" --serial "$SERIAL")
+fi
 printf 'OCR + dry-run preview. Check clues and coordinates.\n\n'
 python3 "$ROOT/sudoku.py" "${ARGS[@]}" --dry-run
 printf '\nPress Enter to fill puzzle, or type anything to cancel.\n'

@@ -1,6 +1,8 @@
 import unittest
+from unittest.mock import patch
+from types import SimpleNamespace
 
-from sudoku import solve, tap_coordinates, number_pad_coordinate, read_grid_from_image, build_input_script
+from sudoku import solve, tap_coordinates, number_pad_coordinate, read_grid_from_image, build_input_script, find_text_center
 
 
 class SolverTests(unittest.TestCase):
@@ -86,5 +88,22 @@ class InputScriptTests(unittest.TestCase):
         self.assertTrue(script[-1].endswith("input tap 85 85 && input tap 5 105"))
 
 
-if __name__ == "__main__":
-    unittest.main()
+
+
+class OcrTextCenterTests(unittest.TestCase):
+    @patch("sudoku.subprocess.run")
+    def test_finds_two_word_button_when_tesseract_splits_words(self, run):
+        run.return_value = SimpleNamespace(stdout=(
+            "level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext\n"
+            "5\t1\t1\t1\t1\t1\t419\t1928\t99\t35\t90\tNew\n"
+            "5\t1\t1\t1\t1\t2\t532\t1927\t131\t36\t90\tGame\n"
+        ))
+        self.assertEqual(find_text_center("screen.png", "New Game"), (541, 1945))
+
+    @patch("sudoku.subprocess.run")
+    def test_finds_single_word_extreme_button(self, run):
+        run.return_value = SimpleNamespace(stdout=(
+            "level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext\n"
+            "5\t1\t1\t1\t1\t1\t440\t2048\t203\t42\t90\tExtreme\n"
+        ))
+        self.assertEqual(find_text_center("screen.png", "Extreme"), (541, 2069))

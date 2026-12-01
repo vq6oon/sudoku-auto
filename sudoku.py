@@ -161,29 +161,51 @@ def adb(serial, *args):
 
 
 def find_text_center(image_path, text):
-    """Find exact text via Tesseract TSV; return center point or raise ValueError."""
+    """Find text center via OCR TSV; tolerate word split into adjacent OCR boxes."""
     result = subprocess.run(
         ["tesseract", str(image_path), "stdout", "--psm", "11", "tsv"],
         check=True, capture_output=True, text=True,
     )
     import csv
     import io
-    rows = csv.DictReader(io.StringIO(result.stdout), delimiter="\t")
-    matches = []
-    for row in rows:
-        if row.get("text", "").strip().casefold() == text.casefold():
-            left, top = int(row["left"]), int(row["top"])
-            width, height = int(row["width"]), int(row["height"])
-            matches.append((left + width // 2, top + height // 2))
-    if not matches:
-        raise ValueError(f"Could not locate text: {text}")
-    return matches[0]
+    rows = list(csv.DictReader(io.StringIO(result.stdout), delimiter="\t"))
+    target = text.casefold().split()
+    words = [
+        {
+            "text": row.get("text", "").strip().casefold(),
+            "left": int(row["left"]), "top": int(row["top"]),
+            "width": int(row["width"]), "height": int(row["height"]),
+        }
+        for row in rows if row.get("text", "").strip()
+    ]
+    for i, word in enumerate(words):
+        if word["text"] == text.casefold():
+            return word["left"] + word["width"] // 2, word["top"] + word["height"] // 2
+        if target and word["text"] == target[0]:
+            group = [word]
+            j = i + 1
+            for part in target[1:]:
+                if j >= len(words) or words[j]["text"] != part:
+                    break
+                if abs(words[j]["top"] - word["top"]) > max(word["height"], words[j]["height"]):
+                    break
+                group.append(words[j])
+                j += 1
+            if len(group) == len(target):
+                left = min(item["left"] for item in group)
+                top = min(item["top"] for item in group)
+                right = max(item["left"] + item["width"] for item in group)
+                bottom = max(item["top"] + item["height"] for item in group)
+                return (left + right) // 2, (top + bottom) // 2
+    raise ValueError(f"Could not locate text: {text}")
 
 
 def main():
-    if len(sys.argv) == 4 and sys.argv[1] == "--find-text":
+    if len(sys.argv) >= 4 and sys.argv[1] == "--find-text":
+        image_path = sys.argv[2]
+        text = " ".join(sys.argv[3:])
         try:
-            x, y = find_text_center(sys.argv[2], sys.argv[3])
+            x, y = find_text_center(image_path, text)
         except (OSError, subprocess.CalledProcessError, ValueError) as exc:
             print(exc, file=sys.stderr)
             return 2
