@@ -166,7 +166,11 @@ def main():
         print("".join(map(str, row)))
     if args.dry_run:
         for (r, c), (x, y) in zip(blanks, coords):
-            print(f"row={r+1} col={c+1} value={answer[r][c]} tap=({x},{y})")
+            row = f"row={r+1} col={c+1} value={answer[r][c]} tap=({x},{y})"
+            if args.pad_bounds:
+                px, py = number_pad_coordinate(answer[r][c], args.pad_bounds)
+                row += f" digit_tap=({px},{py})"
+            print(row)
         return 0
     if not args.confirm:
         parser.error("input disabled; inspect output, then add --confirm")

@@ -26,6 +26,14 @@ Take phone screenshot and locate Sudoku board bounds in original screenshot pixe
 adb exec-out screencap -p > screen.png
 ```
 
+Use directly on this Sudoku layout:
+
+```sh
+./sudoku.sh
+```
+
+The wrapper uses calibrated bounds for the tested 1080×2400 layout, captures screenshot, runs OCR and dry-run, then waits. Press Enter only after checking OCR grid, solution, and coordinates; type anything to cancel. For another screen layout, set `SUDOKU_BOARD_BOUNDS='left top right bottom'` and `SUDOKU_PAD_BOUNDS='left top right bottom'` before running. It still expects a horizontal 1–9 keypad.
+
 Manual-grid dry run (81 digits, row-major, 0 = blank):
 
 ```sh

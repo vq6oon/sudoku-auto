@@ -19,17 +19,20 @@ SERIAL="${DEVICES[0]}"
 SCREEN="${TMPDIR:-/tmp}/sudoku-auto-${SERIAL}.png"
 adb -s "$SERIAL" exec-out screencap -p > "$SCREEN"
 printf 'Screenshot saved: %s\n' "$SCREEN"
-printf 'Enter Sudoku board bounds in screenshot pixels: left top right bottom\n'
-read -r -p '> ' LEFT TOP RIGHT BOTTOM
-if [[ ! "$LEFT $TOP $RIGHT $BOTTOM" =~ ^[0-9]+\ [0-9]+\ [0-9]+\ [0-9]+$ ]]; then
-  printf 'Bounds must be four non-negative integers.\n' >&2
+
+# Defaults calibrated on this user's 1080x2400 Sudoku layout. Override for other layouts.
+read -r -a BOARD_BOUNDS <<< "${SUDOKU_BOARD_BOUNDS:-14 458 1066 1510}"
+read -r -a PAD_BOUNDS <<< "${SUDOKU_PAD_BOUNDS:-58 1944 1028 2028}"
+if [[ ${#BOARD_BOUNDS[@]} -ne 4 || ${#PAD_BOUNDS[@]} -ne 4 ]]; then
+  printf 'Bounds must each contain four integers. Set SUDOKU_BOARD_BOUNDS and SUDOKU_PAD_BOUNDS.\n' >&2
   exit 2
 fi
 
-ARGS=(--image "$SCREEN" --ocr-bounds "$LEFT" "$TOP" "$RIGHT" "$BOTTOM" --bounds "$LEFT" "$TOP" "$RIGHT" "$BOTTOM" --serial "$SERIAL")
+ARGS=(--image "$SCREEN" --ocr-bounds "${BOARD_BOUNDS[@]}" --bounds "${BOARD_BOUNDS[@]}" --pad-bounds "${PAD_BOUNDS[@]}" --serial "$SERIAL")
+printf 'Using board bounds: %s; keypad bounds: %s\n' "${BOARD_BOUNDS[*]}" "${PAD_BOUNDS[*]}"
 printf '\nDry run: review OCR grid, solution, and tap coordinates.\n\n'
 python3 "$ROOT/sudoku.py" "${ARGS[@]}" --dry-run
-printf '\nIf OCR grid and tap coordinates are correct, type ENTER to fill phone. Ctrl-C cancels.\n'
+printf '\nIf grid and taps look correct, press Enter to fill phone. Type anything to cancel.\n'
 read -r -p '> ' CONFIRM
 if [[ -n "$CONFIRM" ]]; then
   printf 'Cancelled; no phone input sent.\n'
