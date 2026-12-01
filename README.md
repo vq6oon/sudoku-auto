@@ -32,7 +32,9 @@ Use directly on this Sudoku layout:
 ./sudoku.sh
 ```
 
-The wrapper uses calibrated bounds for the tested 1080×2400 layout, captures screenshot, runs OCR and dry-run, then waits. Press Enter only after checking OCR grid, solution, and coordinates; type anything to cancel. For another screen layout, set `SUDOKU_BOARD_BOUNDS='left top right bottom'` and `SUDOKU_PAD_BOUNDS='left top right bottom'` before running. It still expects a horizontal 1–9 keypad.
+Use `./sudoku.sh --new-game` only from the app's Game Completed screen; it opens the difficulty menu, picks Extreme, verifies new puzzle screen, then shows dry-run before filling. It refuses to replace an active game.
+
+The wrapper uses calibrated bounds for the tested 1080×2400 layout, captures screenshot, runs OCR and dry-run, then waits. Press Enter only after checking OCR grid, solution, and coordinates; type anything to cancel. For another screen layout, set `SUDOKU_BOARD_BOUNDS='left top right bottom'` and `SUDOKU_PAD_BOUNDS='left top right bottom'` before running. It expects horizontal 1–9 keypad.
 
 Manual-grid dry run (81 digits, row-major, 0 = blank):
 

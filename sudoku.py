@@ -79,6 +79,17 @@ def read_grid_from_image(image_path, bounds):
                 ["tesseract", "stdin", "stdout", "--psm", "10", "-c", "tessedit_char_whitelist=123456789"],
                 input=_png_bytes(cell), capture_output=True, check=True,
             ).stdout.decode(errors="replace").strip()
+            if result and result[0] == "9":
+                alternate = []
+                for psm in (8, 13):
+                    checked = subprocess.run(
+                        ["tesseract", "stdin", "stdout", "--psm", str(psm), "-c",
+                         "tessedit_char_whitelist=123456789"],
+                        input=_png_bytes(cell), capture_output=True, check=True,
+                    ).stdout.decode(errors="replace").strip()
+                    alternate.append(checked[0] if checked and checked[0] in "123456789" else "")
+                if alternate.count("5") > alternate.count("9"):
+                    result = "5"
             row.append(int(result[0]) if result and result[0] in "123456789" else 0)
         grid.append(row)
     return grid
@@ -137,7 +148,7 @@ def main():
     parser.add_argument("--serial", help="ADB serial; auto-select only device if omitted")
     parser.add_argument("--dry-run", action="store_true", help="print solution and taps; send no phone input")
     parser.add_argument("--confirm", action="store_true", help="required before sending phone input")
-    parser.add_argument("--delay", type=float, default=.08, help="seconds between cell inputs")
+    parser.add_argument("--delay", type=float, default=.12, help="seconds between cell inputs")
     args = parser.parse_args()
     if args.delay < 0:
         parser.error("--delay cannot be negative")
