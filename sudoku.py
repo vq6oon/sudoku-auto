@@ -160,7 +160,35 @@ def adb(serial, *args):
     subprocess.run(["adb", "-s", serial, *args], check=True)
 
 
+def find_text_center(image_path, text):
+    """Find exact text via Tesseract TSV; return center point or raise ValueError."""
+    result = subprocess.run(
+        ["tesseract", str(image_path), "stdout", "--psm", "11", "tsv"],
+        check=True, capture_output=True, text=True,
+    )
+    import csv
+    import io
+    rows = csv.DictReader(io.StringIO(result.stdout), delimiter="\t")
+    matches = []
+    for row in rows:
+        if row.get("text", "").strip().casefold() == text.casefold():
+            left, top = int(row["left"]), int(row["top"])
+            width, height = int(row["width"]), int(row["height"])
+            matches.append((left + width // 2, top + height // 2))
+    if not matches:
+        raise ValueError(f"Could not locate text: {text}")
+    return matches[0]
+
+
 def main():
+    if len(sys.argv) == 4 and sys.argv[1] == "--find-text":
+        try:
+            x, y = find_text_center(sys.argv[2], sys.argv[3])
+        except (OSError, subprocess.CalledProcessError, ValueError) as exc:
+            print(exc, file=sys.stderr)
+            return 2
+        print(x, y)
+        return 0
     parser = argparse.ArgumentParser(description=__doc__)
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--grid", help="81 digits row-major; 0 marks empty cells")

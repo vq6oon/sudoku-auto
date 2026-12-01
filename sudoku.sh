@@ -35,6 +35,59 @@ case "$SCREEN_MODE" in
   *) printf 'Choose 1, 2, or 3.\n' >&2; exit 2 ;;
 esac
 
+if [[ "$SCREEN_MODE" == 2 ]]; then
+  adb -s "$SERIAL" exec-out screencap -p > "$SCREEN"
+  GAME_TEXT="$(tesseract "$SCREEN" stdout --psm 11 2>/dev/null || true)"
+  if grep -Eqi 'Pause' <<< "$GAME_TEXT"; then
+    printf 'Paused-game overlay found; tap Resume Game.\n'
+    MENU_POINT="$(python3 "$ROOT/sudoku.py" --find-text "$SCREEN" 'Resume')"
+    read -r X Y <<< "$MENU_POINT"
+    adb -s "$SERIAL" shell input tap "$X" "$Y"
+    sleep 0.4
+    adb -s "$SERIAL" exec-out screencap -p > "$SCREEN"
+    GAME_TEXT="$(tesseract "$SCREEN" stdout --psm 11 2>/dev/null || true)"
+  fi
+  if grep -Eq '0/[0-9]+' <<< "$GAME_TEXT"; then
+    if grep -Eqi 'Extreme' <<< "$GAME_TEXT"; then
+      printf 'Active Extreme puzzle detected; keeping current game.\n'
+    else
+      printf 'Active non-Extreme puzzle detected. Replace it with a new Extreme game? [y/N] '
+      read -r OVERWRITE
+      if [[ "$OVERWRITE" != "y" && "$OVERWRITE" != "Y" ]]; then
+        printf 'Keeping current puzzle; no input sent.\n'
+        exit 0
+      fi
+      MENU_POINT="$(python3 "$ROOT/sudoku.py" --find-text "$SCREEN" 'New Game')"
+      read -r X Y <<< "$MENU_POINT"
+      adb -s "$SERIAL" shell input tap "$X" "$Y"
+      sleep 0.4
+      MENU_SCREEN="$TMP-menu.png"
+      adb -s "$SERIAL" exec-out screencap -p > "$MENU_SCREEN"
+      MENU_POINT="$(python3 "$ROOT/sudoku.py" --find-text "$MENU_SCREEN" 'Extreme')"
+      read -r X Y <<< "$MENU_POINT"
+      adb -s "$SERIAL" shell input tap "$X" "$Y"
+      sleep 0.6
+      adb -s "$SERIAL" exec-out screencap -p > "$SCREEN"
+      GAME_TEXT="$(tesseract "$SCREEN" stdout --psm 11 2>/dev/null || true)"
+    fi
+  elif grep -Eqi 'New Game|Continue Game|Daily Challenge|All-Time Best Score' <<< "$GAME_TEXT"; then
+    MENU_POINT="$(python3 "$ROOT/sudoku.py" --find-text "$SCREEN" 'New Game')"
+    read -r X Y <<< "$MENU_POINT"
+    adb -s "$SERIAL" shell input tap "$X" "$Y"
+    sleep 0.4
+    MENU_SCREEN="$TMP-menu.png"
+    adb -s "$SERIAL" exec-out screencap -p > "$MENU_SCREEN"
+    MENU_POINT="$(python3 "$ROOT/sudoku.py" --find-text "$MENU_SCREEN" 'Extreme')"
+    read -r X Y <<< "$MENU_POINT"
+    adb -s "$SERIAL" shell input tap "$X" "$Y"
+    sleep 0.6
+    adb -s "$SERIAL" exec-out screencap -p > "$SCREEN"
+    GAME_TEXT="$(tesseract "$SCREEN" stdout --psm 11 2>/dev/null || true)"
+  else
+    printf 'Unrecognized screen; stopping without input.\n' >&2; exit 2
+  fi
+fi
+
 if [[ "$SCREEN_MODE" == 1 || "$SCREEN_MODE" == 3 ]]; then
   adb -s "$SERIAL" exec-out screencap -p > "$SCREEN"
   GAME_TEXT="$(tesseract "$SCREEN" stdout --psm 11 2>/dev/null || true)"
@@ -45,8 +98,10 @@ if [[ "$SCREEN_MODE" == 1 || "$SCREEN_MODE" == 3 ]]; then
     printf 'Game Completed screen not detected; cancel.\n' >&2; exit 2
   fi
   if grep -Eqi 'Pause' <<< "$GAME_TEXT"; then
-    printf 'Resuming paused puzzle...\n'
-    adb -s "$SERIAL" shell input tap 540 1716
+    printf 'Paused-game overlay found; tap Resume Game.\n'
+    MENU_POINT="$(python3 "$ROOT/sudoku.py" --find-text "$SCREEN" 'Resume')"
+    read -r X Y <<< "$MENU_POINT"
+    adb -s "$SERIAL" shell input tap "$X" "$Y"
     sleep 0.4
     adb -s "$SERIAL" exec-out screencap -p > "$SCREEN"
     GAME_TEXT="$(tesseract "$SCREEN" stdout --psm 11 2>/dev/null || true)"

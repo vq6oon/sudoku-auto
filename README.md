@@ -25,8 +25,8 @@ Use `--serial` if multiple devices attached.
 ```
 
 1. Choose `Main screen`, `Puzzle already open`, or `Game Completed screen`.
-2. Main/complete mode opens the New Game difficulty sheet and taps measured Extreme row. Active puzzle mode does not change puzzle.
-3. Tool verifies Extreme difficulty, OCRs puzzle, prints solution and taps. Press Enter after review; type anything to cancel.
+2. Puzzle mode resumes paused game, keeps active Extreme puzzle, or asks before replacing active non-Extreme game. Home screen starts Extreme.
+3. OCRs puzzle, prints solution/taps, waits for Enter before filling. Type anything to cancel.
 
 Use `./sudoku.sh --new-game` as shortcut for completed-screen mode. It refuses unexpected screens. Input delay defaults to 0.2 s per cell (`SUDOKU_DELAY=0.3 ./sudoku.sh` slows it). `SUDOKU_BOARD_BOUNDS` and `SUDOKU_PAD_BOUNDS` override calibrated 1080×2400 layout; keypad must be horizontal 1–9.
 
