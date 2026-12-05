@@ -248,3 +248,13 @@ for ((PUZZLE_INDEX=1; PUZZLE_INDEX<=RUN_COUNT; PUZZLE_INDEX++)); do
   "$PYTHON" "$ROOT/sudoku.py" "${ARGS[@]}" --delay "${SUDOKU_DELAY:-0.2}" --confirm
 
 done
+
+# After the final puzzle the results screen is often covered by the feedback
+# prompt; clear it so the phone is left in a readable state.
+if [[ "$RUN_COUNT" -ge 1 && -z "$GRID_OVERRIDE" ]]; then
+  adb -s "$SERIAL" exec-out screencap -p > "$SCREEN"
+  if tesseract "$SCREEN" stdout --psm 11 2>/dev/null | grep -Eqi 'Share Your Feedback'; then
+    adb -s "$SERIAL" shell input tap 930 794
+    printf 'Dismissed the feedback dialog.\n'
+  fi
+fi
