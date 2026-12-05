@@ -29,6 +29,54 @@ SERIAL="${DEVICES[0]}"
 TMP="${TMPDIR:-/tmp}/sudoku-auto-${SERIAL}"
 SCREEN="$TMP.png"
 
+# After a difficulty is picked the app shows a "Only N% of players were able to
+# solve this puzzle!" overlay for a moment; the first tap is swallowed by it.
+dismiss_startup_overlay() {
+  local tries=0
+  while (( tries < 8 )); do
+    adb -s "$SERIAL" exec-out screencap -p > "$SCREEN"
+    GAME_TEXT="$(tesseract "$SCREEN" stdout --psm 11 2>/dev/null || true)"
+    if ! grep -Eqi 'players were able to solve|players solved this|were able to solve this' <<< "$GAME_TEXT"; then
+      return 0
+    fi
+    # Tap the header (score/timer row), never a board cell.
+    adb -s "$SERIAL" shell input tap 540 300
+    sleep 0.6
+    tries=$((tries + 1))
+  done
+  printf 'Startup overlay did not clear; continuing after a final wait.\n' >&2
+  sleep 1
+  adb -s "$SERIAL" exec-out screencap -p > "$SCREEN"
+  GAME_TEXT="$(tesseract "$SCREEN" stdout --psm 11 2>/dev/null || true)"
+  return 0
+}
+
+# The completion screen fades in after the last digit, so a single capture can
+# land on the still-solved board. Poll briefly for the results text.
+wait_for_completed_screen() {
+  local tries=0 text
+  while (( tries < 10 )); do
+    adb -s "$SERIAL" exec-out screencap -p > "$SCREEN"
+    text="$(tesseract "$SCREEN" stdout --psm 11 2>/dev/null || true)"
+    if grep -Eqi 'Share Your Feedback' <<< "$text"; then
+      adb -s "$SERIAL" shell input tap 930 794
+      sleep 0.5
+      continue
+    fi
+    if grep -Eqi 'Almost There|Keep Going' <<< "$text"; then
+      adb -s "$SERIAL" shell input tap 540 2090
+      sleep 0.5
+      continue
+    fi
+    if grep -Eqi 'Game Completed|Best Score|Statistics|New Game' <<< "$text"; then
+      return 0
+    fi
+    sleep 0.7
+    tries=$((tries + 1))
+  done
+  return 1
+}
+
 if [[ "${1:-}" == "--new-game" ]]; then SCREEN_MODE=3; fi
 case "$SCREEN_MODE" in
   1|3)
@@ -74,21 +122,7 @@ for ((PUZZLE_INDEX=1; PUZZLE_INDEX<=RUN_COUNT; PUZZLE_INDEX++)); do
   printf 'Puzzle %d/%d\n' "$PUZZLE_INDEX" "$RUN_COUNT"
   if [[ "$PUZZLE_INDEX" -gt 1 ]]; then
     SCREEN_MODE=3
-    adb -s "$SERIAL" exec-out screencap -p > "$SCREEN"
-    GAME_TEXT="$(tesseract "$SCREEN" stdout --psm 11 2>/dev/null || true)"
-    if grep -Eqi 'Share Your Feedback' <<< "$GAME_TEXT"; then
-      adb -s "$SERIAL" shell input tap 930 794
-      sleep 0.5
-      adb -s "$SERIAL" exec-out screencap -p > "$SCREEN"
-      GAME_TEXT="$(tesseract "$SCREEN" stdout --psm 11 2>/dev/null || true)"
-    fi
-    if grep -Eqi 'Almost There|Keep Going' <<< "$GAME_TEXT"; then
-      adb -s "$SERIAL" shell input tap 540 2090
-      sleep 0.5
-      adb -s "$SERIAL" exec-out screencap -p > "$SCREEN"
-      GAME_TEXT="$(tesseract "$SCREEN" stdout --psm 11 2>/dev/null || true)"
-    fi
-    if ! grep -Eqi 'Game Completed|Best Score|Statistics|New Game' <<< "$GAME_TEXT"; then
+    if ! wait_for_completed_screen; then
       printf 'Completed puzzle screen not detected; stopping before next puzzle.\n' >&2; exit 2
     fi
   fi
@@ -160,8 +194,11 @@ for ((PUZZLE_INDEX=1; PUZZLE_INDEX<=RUN_COUNT; PUZZLE_INDEX++)); do
       MENU_POINT="$("$PYTHON" "$ROOT/sudoku.py" --find-text "$SCREEN" 'New Game')"
       read -r X Y <<< "$MENU_POINT"
     elif [[ "$SCREEN_MODE" == 3 ]]; then
-      X=540
-      Y=2071
+      # Prefer the OCR position; keep the calibrated point as a fallback.
+      if ! MENU_POINT="$("$PYTHON" "$ROOT/sudoku.py" --find-text "$SCREEN" 'New Game' 2>/dev/null)"; then
+        MENU_POINT='540 2071'
+      fi
+      read -r X Y <<< "$MENU_POINT"
     else
       MENU_POINT="$("$PYTHON" "$ROOT/sudoku.py" --find-text "$SCREEN" 'New Game')"
       read -r X Y <<< "$MENU_POINT"
@@ -174,9 +211,23 @@ for ((PUZZLE_INDEX=1; PUZZLE_INDEX<=RUN_COUNT; PUZZLE_INDEX++)); do
     read -r X Y <<< "$MENU_POINT"
     adb -s "$SERIAL" shell input tap "$X" "$Y"
     sleep 0.6
-    adb -s "$SERIAL" exec-out screencap -p > "$SCREEN"
-    GAME_TEXT="$(tesseract "$SCREEN" stdout --psm 11 2>/dev/null || true)"
-    if ! grep -Eqi "$DIFFICULTY" <<< "$GAME_TEXT" || ! grep -Eq '0/[0-9]+' <<< "$GAME_TEXT"; then
+    dismiss_startup_overlay
+    verified=0
+    for _ in 1 2 3 4 5 6; do
+      if grep -Eq '0/[0-9]+' <<< "$GAME_TEXT"; then
+        verified=1; break
+      fi
+      sleep 0.8
+      adb -s "$SERIAL" exec-out screencap -p > "$SCREEN"
+      GAME_TEXT="$(tesseract "$SCREEN" stdout --psm 11 2>/dev/null || true)"
+      if grep -Eqi 'players were able to solve|were able to solve this' <<< "$GAME_TEXT"; then
+        adb -s "$SERIAL" shell input tap 540 300
+        sleep 0.6
+        adb -s "$SERIAL" exec-out screencap -p > "$SCREEN"
+        GAME_TEXT="$(tesseract "$SCREEN" stdout --psm 11 2>/dev/null || true)"
+      fi
+    done
+    if (( ! verified )); then
       printf 'New %s puzzle not verified; stopping before OCR/input.\n' "$DIFFICULTY" >&2; exit 2
     fi
   fi
@@ -186,6 +237,7 @@ for ((PUZZLE_INDEX=1; PUZZLE_INDEX<=RUN_COUNT; PUZZLE_INDEX++)); do
   if [[ ${#BOARD_BOUNDS[@]} -ne 4 || ${#PAD_BOUNDS[@]} -ne 4 ]]; then
     printf 'Bounds need four integers each.\n' >&2; exit 2
   fi
+  dismiss_startup_overlay
   ARGS=(--image "$SCREEN" --ocr-bounds "${BOARD_BOUNDS[@]}" --bounds "${BOARD_BOUNDS[@]}" --pad-bounds "${PAD_BOUNDS[@]}" --serial "$SERIAL")
   if [[ -n "$GRID_OVERRIDE" ]]; then
     if [[ ${#GRID_OVERRIDE} -ne 81 || ! "$GRID_OVERRIDE" =~ ^[0-9]{81}$ ]]; then

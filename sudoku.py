@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Solve Sudoku from phone screenshot or 81 digits; optionally enter answers via ADB."""
 import argparse
+import os
 import subprocess
 import sys
 import time
@@ -292,27 +293,110 @@ def adb(serial, *args):
     subprocess.run(["adb", "-s", serial, *args], check=True)
 
 
-def find_text_center(image_path, text):
-    """Find text center via OCR TSV; tolerate word split into adjacent OCR boxes."""
+def _ocr_words(image_path, psm):
+    """Return OCR words with pixel boxes for one page-segmentation mode."""
     result = subprocess.run(
-        ["tesseract", str(image_path), "stdout", "--psm", "11", "tsv"],
+        ["tesseract", str(image_path), "stdout", "--psm", str(psm), "tsv"],
         check=True, capture_output=True, text=True,
     )
     import csv
     import io
-    rows = list(csv.DictReader(io.StringIO(result.stdout), delimiter="\t"))
+    rows = csv.DictReader(io.StringIO(result.stdout), delimiter="\t")
+    words = []
+    for row in rows:
+        token = row.get("text", "").strip()
+        if not token:
+            continue
+        try:
+            words.append({
+                "text": token.casefold(),
+                "left": int(row["left"]), "top": int(row["top"]),
+                "width": int(row["width"]), "height": int(row["height"]),
+            })
+        except (TypeError, ValueError):
+            continue
+    return words
+
+
+def _colored_bands(image_path, min_height=60):
+    """Find solid-colored horizontal bars (buttons) and their tight pixel boxes."""
+    from PIL import Image
+
+    image = Image.open(image_path).convert("RGB")
+    width, height = image.size
+    px = image.load()
+    rows = []
+    for y in range(height):
+        sat = 0
+        for x in range(0, width, 4):
+            r, g, b = px[x, y]
+            if max(r, g, b) - min(r, g, b) > 60 and max(r, g, b) > 120:
+                sat += 1
+        rows.append(sat > width // 8)
+    bands = []
+    start = None
+    for y, on in enumerate(rows):
+        if on and start is None:
+            start = y
+        elif not on and start is not None:
+            bands.append((start, y - 1))
+            start = None
+    if start is not None:
+        bands.append((start, height - 1))
+    boxes = []
+    for y0, y1 in bands:
+        if y1 - y0 < min_height:
+            continue
+        mid = (y0 + y1) // 2
+        xs = [x for x in range(width)
+              if max(px[x, mid]) - min(px[x, mid]) > 60 and max(px[x, mid]) > 120]
+        if len(xs) < width // 4:
+            continue
+        boxes.append((min(xs), y0, max(xs), y1))
+    return boxes
+
+
+def _ocr_button_label(image_path, text):
+    """OCR white-on-color button labels, which plain TSV reads as garbage."""
+    from PIL import Image, ImageOps
+
+    image = Image.open(image_path).convert("RGB")
+    for left, top, right, bottom in _colored_bands(image_path):
+        cell = ImageOps.invert(image.crop((left, top, right + 1, bottom + 1)).convert("L"))
+        scale = 2
+        big = cell.resize((cell.width * scale, cell.height * scale), Image.LANCZOS)
+        tmp = Path(str(image_path) + ".label.png")
+        big.save(tmp)
+        try:
+            for psm in (7, 6):
+                found = _match_words(_ocr_words(tmp, psm), text, scale=scale)
+                if found:
+                    return found[0] + left, found[1] + top
+        finally:
+            tmp.unlink(missing_ok=True)
+    return None
+
+
+def find_text_center(image_path, text):
+    """Find text center via OCR; fall back to button OCR for low-contrast labels."""
+    for psm in (11, 7, 8):
+        found = _match_words(_ocr_words(image_path, psm), text)
+        if found:
+            return found
+    found = _ocr_button_label(image_path, text)
+    if found:
+        return found
+    raise ValueError(f"Could not locate text: {text}")
+
+
+def _match_words(words, text, scale=1):
+    """Find text in OCR words; return center in original pixels or None."""
     target = text.casefold().split()
-    words = [
-        {
-            "text": row.get("text", "").strip().casefold(),
-            "left": int(row["left"]), "top": int(row["top"]),
-            "width": int(row["width"]), "height": int(row["height"]),
-        }
-        for row in rows if row.get("text", "").strip()
-    ]
     for i, word in enumerate(words):
         if word["text"] == text.casefold():
-            return word["left"] + word["width"] // 2, word["top"] + word["height"] // 2
+            cx = word["left"] + word["width"] // 2
+            cy = word["top"] + word["height"] // 2
+            return int(round(cx / scale)), int(round(cy / scale))
         if target and word["text"] == target[0]:
             group = [word]
             j = i + 1
@@ -328,7 +412,19 @@ def find_text_center(image_path, text):
                 top = min(item["top"] for item in group)
                 right = max(item["left"] + item["width"] for item in group)
                 bottom = max(item["top"] + item["height"] for item in group)
-                return (left + right) // 2, (top + bottom) // 2
+                return int(round((left + right) / 2 / scale)), int(round((top + bottom) / 2 / scale))
+    return None
+
+
+def find_text_center(image_path, text):
+    """Find text center via OCR; fall back to button OCR for low-contrast labels."""
+    for psm in (11, 7, 8):
+        found = _match_words(_ocr_words(image_path, psm), text)
+        if found:
+            return found
+    found = _ocr_button_label(image_path, text)
+    if found:
+        return found
     raise ValueError(f"Could not locate text: {text}")
 
 
@@ -367,10 +463,32 @@ def main():
     else:
         if not args.ocr_bounds:
             parser.error("--ocr-bounds required with --image")
-        try:
-            grid = read_grid_from_image(args.image, args.ocr_bounds)
-        except (OSError, RuntimeError, subprocess.CalledProcessError, ValueError) as exc:
-            parser.error(f"OCR failed: {exc}")
+        # The board animates for a moment after a difficulty starts, so a single
+        # read can misread clues. Re-shoot until two reads agree and solve.
+        attempts = int(os.environ.get("SUDOKU_OCR_ATTEMPTS", "4"))
+        last_grid = None
+        grid = None
+        for attempt in range(attempts):
+            if attempt:
+                time.sleep(0.6)
+                subprocess.run(
+                    ["adb", "-s", args.serial, "exec-out", "screencap", "-p"],
+                    check=True, stdout=open(args.image, "wb"),
+                )
+            try:
+                candidate = read_grid_from_image(args.image, args.ocr_bounds)
+            except (OSError, RuntimeError, subprocess.CalledProcessError, ValueError) as exc:
+                last_grid = None
+                if attempt == attempts - 1:
+                    parser.error(f"OCR failed: {exc}")
+                continue
+            if solve(candidate) is not None:
+                grid = candidate
+                break
+            last_grid = candidate
+        if grid is None:
+            print("OCR failed to produce a solvable grid", file=sys.stderr)
+            return 2
         print("OCR grid; verify each clue before phone input:")
         for row in grid:
             print("".join(map(str, row)))

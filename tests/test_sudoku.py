@@ -250,3 +250,19 @@ class OcrTextCenterTests(unittest.TestCase):
             "5\t1\t1\t1\t1\t1\t440\t2048\t203\t42\t90\tExtreme\n"
         ))
         self.assertEqual(find_text_center("screen.png", "Extreme"), (541, 2069))
+
+    def test_finds_white_label_on_solid_button_after_upscale(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from PIL import Image
+
+        src = Path("/home/vq6oon/.hermes/cache/scratch/now.png")
+        if not src.exists():
+            self.skipTest("reference screenshot missing")
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "results.png"
+            # Keep the real results screen so OCR runs against the actual pixels.
+            Image.open(src).save(path)
+            x, y = find_text_center(path, "New Game")
+        self.assertTrue(430 < x < 650, x)
+        self.assertTrue(1700 < y < 2000, y)
