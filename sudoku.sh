@@ -54,21 +54,21 @@ dismiss_startup_overlay() {
 # The completion screen fades in after the last digit, so a single capture can
 # land on the still-solved board. Poll briefly for the results text.
 wait_for_completed_screen() {
-  local tries=0 text
+  local tries=0
   while (( tries < 10 )); do
     adb -s "$SERIAL" exec-out screencap -p > "$SCREEN"
-    text="$(tesseract "$SCREEN" stdout --psm 11 2>/dev/null || true)"
-    if grep -Eqi 'Share Your Feedback' <<< "$text"; then
+    GAME_TEXT="$(tesseract "$SCREEN" stdout --psm 11 2>/dev/null || true)"
+    if grep -Eqi 'Share Your Feedback' <<< "$GAME_TEXT"; then
       adb -s "$SERIAL" shell input tap 930 794
       sleep 0.5
       continue
     fi
-    if grep -Eqi 'Almost There|Keep Going' <<< "$text"; then
+    if grep -Eqi 'Almost There|Keep Going' <<< "$GAME_TEXT"; then
       adb -s "$SERIAL" shell input tap 540 2090
       sleep 0.5
       continue
     fi
-    if grep -Eqi 'Game Completed|Best Score|Statistics|New Game' <<< "$text"; then
+    if grep -Eqi 'Game Completed|Best Score|Statistics|New Game' <<< "$GAME_TEXT"; then
       return 0
     fi
     sleep 0.7
@@ -171,13 +171,28 @@ for ((PUZZLE_INDEX=1; PUZZLE_INDEX<=RUN_COUNT; PUZZLE_INDEX++)); do
     if [[ "$PUZZLE_INDEX" -gt 1 ]]; then
       SCREEN_MODE=3
     fi
-    adb -s "$SERIAL" exec-out screencap -p > "$SCREEN"
-    GAME_TEXT="$(tesseract "$SCREEN" stdout --psm 11 2>/dev/null || true)"
-    if [[ "$SCREEN_MODE" == 1 ]] && ! grep -Eqi 'Sudoku.com|Daily Challenge|Continue Game|All-Time Best Score|New Game' <<< "$GAME_TEXT"; then
-      printf 'Main screen not detected; cancel.\n' >&2; exit 2
-    fi
-    if [[ "$SCREEN_MODE" == 3 ]] && ! grep -Eqi 'Game Completed|Best Score|Statistics|New Game' <<< "$GAME_TEXT"; then
-      printf 'Game Completed screen not detected; cancel.\n' >&2; exit 2
+    if [[ "$SCREEN_MODE" == 3 ]]; then
+      if ! wait_for_completed_screen; then
+        printf 'Game Completed screen not detected; cancel.\n' >&2; exit 2
+      fi
+    else
+      screen_seen=0
+      for _ in 1 2 3 4 5 6; do
+        adb -s "$SERIAL" exec-out screencap -p > "$SCREEN"
+        GAME_TEXT="$(tesseract "$SCREEN" stdout --psm 11 2>/dev/null || true)"
+        if grep -Eqi 'Share Your Feedback' <<< "$GAME_TEXT"; then
+          adb -s "$SERIAL" shell input tap 930 794
+          sleep 0.5
+          continue
+        fi
+        if grep -Eqi 'Sudoku.com|Daily Challenge|Continue Game|All-Time Best Score|New Game' <<< "$GAME_TEXT"; then
+          screen_seen=1; break
+        fi
+        sleep 0.7
+      done
+      if (( ! screen_seen )); then
+        printf 'Main screen not detected; cancel.\n' >&2; exit 2
+      fi
     fi
     if grep -Eqi 'Pause' <<< "$GAME_TEXT"; then
       MENU_POINT="$("$PYTHON" "$ROOT/sudoku.py" --find-text "$SCREEN" 'Resume')"
