@@ -1,8 +1,12 @@
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 from types import SimpleNamespace
 
-from sudoku import solve, tap_coordinates, number_pad_coordinate, read_grid_from_image, build_input_script, find_text_center
+from sudoku import (
+    solve, tap_coordinates, number_pad_coordinate, read_grid_from_image,
+    build_input_script, find_text_center, _resolve_ambiguous_digit, _png_bytes,
+)
 
 
 class SolverTests(unittest.TestCase):
@@ -76,21 +80,160 @@ class CoordinateTests(unittest.TestCase):
         self.assertEqual(number_pad_coordinate(9, bounds), (525, 250))
 
 
+def synthetic_board(digits):
+    from PIL import Image, ImageDraw, ImageFont
+
+    image = Image.new("L", (900, 900), 255)
+    font = ImageFont.truetype("/usr/share/fonts/noto/NotoSans-Regular.ttf", 60)
+    draw = ImageDraw.Draw(image)
+    for row, col, digit in digits:
+        draw.text((col * 100 + 20, row * 100 + 15), str(digit), font=font, fill=0)
+    return image
+
+
+def processed_cell_bytes(image, row, col):
+    import io
+    from PIL import ImageOps
+
+    x0, x1 = round(col * image.width / 9), round((col + 1) * image.width / 9)
+    y0, y1 = round(row * image.height / 9), round((row + 1) * image.height / 9)
+    raw = image.crop((x0, y0, x1, y1))
+    mx, my = max(1, raw.width // 7), max(1, raw.height // 7)
+    cell = ImageOps.autocontrast(raw.crop((mx, my, raw.width - mx, raw.height - my))).resize((120, 120))
+    stream = io.BytesIO()
+    cell.save(stream, format="PNG")
+    return stream.getvalue()
+
+
+class ScreenshotOcrTests(unittest.TestCase):
+    def test_reads_six_and_nine_from_synthetic_board(self):
+        from tempfile import TemporaryDirectory
+
+        image = synthetic_board(((2, 7, 6), (6, 4, 9)))
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "board.png"
+            image.save(path)
+            grid = read_grid_from_image(path, (0, 0, 900, 900))
+        self.assertEqual(grid[2][7], 6)
+        self.assertEqual(grid[6][4], 9)
+        self.assertEqual(sum(value != 0 for row in grid for value in row), 2)
+
+    def test_psm_consensus_corrects_six_misread_as_eight(self):
+        from tempfile import TemporaryDirectory
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        image = synthetic_board(((2, 7, 6),))
+        target_bytes = processed_cell_bytes(image, 2, 7)
+        calls = []
+
+        def ocr(command, **kwargs):
+            psm = command[command.index("--psm") + 1]
+            if kwargs.get("input") == target_bytes:
+                calls.append(psm)
+                return SimpleNamespace(stdout={"10": b"8", "8": b"6", "13": b"6"}[psm])
+            return SimpleNamespace(stdout=b"")
+
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "board.png"
+            image.save(path)
+            with patch("sudoku.subprocess.run", side_effect=ocr):
+                grid = read_grid_from_image(path, (0, 0, 900, 900))
+        self.assertEqual(grid[2][7], 6)
+        self.assertEqual(calls, ["10", "8", "13"])
+
+    def test_psm_consensus_corrects_six_misread_as_three(self):
+        from tempfile import TemporaryDirectory
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        image = synthetic_board(((4, 7, 6),))
+        target_bytes = processed_cell_bytes(image, 4, 7)
+
+        def ocr(command, **kwargs):
+            psm = command[command.index("--psm") + 1]
+            if kwargs.get("input") == target_bytes:
+                return SimpleNamespace(stdout={"10": b"3", "8": b"6", "13": b"6"}[psm])
+            return SimpleNamespace(stdout=b"")
+
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "board.png"
+            image.save(path)
+            with patch("sudoku.subprocess.run", side_effect=ocr):
+                grid = read_grid_from_image(path, (0, 0, 900, 900))
+        self.assertEqual(grid[4][7], 6)
+
+    def test_ocr_uses_bounded_parallel_workers(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from tempfile import TemporaryDirectory
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        image = synthetic_board(())
+        executor = ThreadPoolExecutor(max_workers=1)
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "board.png"
+            image.save(path)
+            with patch("concurrent.futures.ThreadPoolExecutor", return_value=executor) as pool:
+                with patch("sudoku.subprocess.run", return_value=SimpleNamespace(stdout=b"")):
+                    with patch("builtins.print"):
+                        read_grid_from_image(path, (0, 0, 900, 900))
+        self.assertEqual(pool.call_args.kwargs["max_workers"], 2)
+
+    def test_classifier_splits_six_from_nine_by_ink_position(self):
+        from PIL import Image, ImageDraw, ImageFont
+
+        font = ImageFont.truetype("/usr/share/fonts/noto/NotoSans-Regular.ttf", 100)
+        for digit in "69":
+            cell = Image.new("L", (120, 120), 255)
+            ImageDraw.Draw(cell).text((30, 5), digit, font=font, fill=0)
+            wrong = "9" if digit == "6" else "6"
+            self.assertEqual(_resolve_ambiguous_digit(cell, wrong), int(digit))
+
+
 class InputScriptTests(unittest.TestCase):
     def test_batches_cell_and_keypad_taps_into_single_shell_script(self):
         puzzle = [[0] * 9 for _ in range(9)]
         answer = [[1] * 9 for _ in range(9)]
         script = build_input_script(puzzle, answer, (0, 0, 90, 90), (0, 100, 90, 110), 0)
-        self.assertEqual(len(script), 6)
-        self.assertEqual(script[0].count("input tap"), 32)
+        self.assertEqual(len(script), 3)
+        self.assertEqual(script[0].count("input tap"), 64)
         self.assertIn("input tap 5 5 && input tap 5 105", script[0])
-        self.assertEqual(script[-1].count("input tap"), 2)
+        self.assertEqual(script[-1].count("input tap"), 34)
         self.assertTrue(script[-1].endswith("input tap 85 85 && input tap 5 105"))
 
 
 
 
 class OcrTextCenterTests(unittest.TestCase):
+    def test_shell_mode_options_and_count_validation(self):
+        from pathlib import Path
+        import os
+        import subprocess
+        import tempfile
+
+        script = Path(__file__).resolve().parents[1] / "sudoku.sh"
+        with tempfile.TemporaryDirectory() as tmp:
+            fakebin = Path(tmp) / "bin"
+            fakebin.mkdir()
+            for command in ("adb", "tesseract"):
+                stub = fakebin / command
+                if command == "adb":
+                    stub.write_text("#!/usr/bin/env bash\nif [[ \"$1\" == devices ]]; then printf 'List of devices attached\\nphone\tdevice\\n'; else exit 0; fi\n")
+                else:
+                    stub.write_text("#!/usr/bin/env bash\nexit 0\n")
+                stub.chmod(0o755)
+
+            invalid = subprocess.run(
+                ["bash", str(script)],
+                input="1\n1\n0\n",
+                text=True,
+                capture_output=True,
+                env={**os.environ, "PATH": f"{fakebin}:/usr/bin:/bin", "TMPDIR": tmp},
+            )
+            self.assertEqual(invalid.returncode, 2)
+            self.assertIn("Puzzle count must be an integer from 1 to 99.", invalid.stderr)
+
     @patch("sudoku.subprocess.run")
     def test_finds_two_word_button_when_tesseract_splits_words(self, run):
         run.return_value = SimpleNamespace(stdout=(

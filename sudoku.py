@@ -54,6 +54,96 @@ def solve(grid):
     return board if search() else None
 
 
+def _ink_vertical_split(cell):
+    """Count ink pixels in the top and bottom thirds of the glyph bounding box."""
+    mask = cell.point(lambda value: 255 if value < 140 else 0)
+    box = mask.getbbox()
+    if not box:
+        return 0, 0
+    mask = mask.crop(box)
+    width, height = mask.size
+    # Use 25% bands to avoid grid lines at cell boundaries
+    band = max(1, height // 4)
+    top = mask.crop((0, 0, width, band)).histogram()[255]
+    bottom = mask.crop((0, height - band, width, height)).histogram()[255]
+    return top, bottom
+
+
+def _ink_horizontal_split(cell):
+    """Count ink pixels in left and right thirds."""
+    mask = cell.point(lambda value: 255 if value < 140 else 0)
+    box = mask.getbbox()
+    if not box:
+        return 0, 0
+    mask = mask.crop(box)
+    width, height = mask.size
+    band = max(1, width // 3)
+    left = mask.crop((0, 0, band, height)).histogram()[255]
+    right = mask.crop((width - band, 0, width, height)).histogram()[255]
+    return left, right
+
+
+def _resolve_ambiguous_digit(cell, digit):
+    """Split visually twin digits 6 and 9 by where the heavy loop sits.
+
+    6 carries its loop in the lower-left; 9 carries it in the upper-right.
+    Tesseract inverts these often enough on game fonts that a pixel check is cheaper
+    than trusting the second OCR pass.
+    """
+    digit = int(digit)
+    if digit not in (6, 9):
+        return digit
+    top, bottom = _ink_vertical_split(cell)
+    left, right = _ink_horizontal_split(cell)
+    if not (top + bottom + left + right):
+        return digit
+    # Compare outer side balance: the loop of 6 occupies more left ink, while
+    # the loop of 9 occupies more right ink. Keep OCR's choice when inconclusive.
+    if left > right * 1.1:
+        return 6
+    if right > left * 1.1:
+        return 9
+    return digit
+
+
+def _resolve_six_from_zero_or_eight(cell, digit, raw_cell=None):
+    """When OCR reads 0 or 8, verify if it's actually a 6.
+
+    6 has a single loop in lower half; 0 has a single loop centered; 8 has two loops.
+    """
+    digit = int(digit)
+    if digit not in (0, 8):
+        return digit
+    top, bottom = _ink_vertical_split(cell)
+    left, right = _ink_horizontal_split(cell)
+    if not (top + bottom + left + right):
+        return digit
+    # 6: heavy bottom, slight left bias; 0: balanced; 8: heavy top AND bottom
+    if digit == 0:
+        # If bottom-heavy, likely a 6 misread as 0
+        if bottom > top * 1.2:
+            return 6
+    elif digit == 8:
+        # If only bottom-heavy (not top-heavy), likely a 6 misread as 8
+        # 8 should have significant ink in both top and bottom
+        if bottom > top * 1.15 and top < bottom * 0.85:
+            return 6
+    # Fallback: only for 0s, when forced to choose 0 vs 6
+    if digit == 0 and raw_cell is not None:
+        alt_06 = _ocr_cell_whitelist(raw_cell, "06")
+        if alt_06 == "6":
+            return 6
+    return digit
+
+
+def _ocr_cell_whitelist(cell_img, whitelist):
+    """OCR cell with specific character whitelist."""
+    return subprocess.run(
+        ["tesseract", "stdin", "stdout", "--psm", "10", "-c", f"tessedit_char_whitelist={whitelist}"],
+        input=_png_bytes(cell_img), capture_output=True, check=True,
+    ).stdout.decode(errors="replace").strip()
+
+
 def read_grid_from_image(image_path, bounds):
     """OCR board crop from screenshot; bounds use screenshot pixel coordinates."""
     try:
@@ -66,32 +156,74 @@ def read_grid_from_image(image_path, bounds):
     image = Image.open(image_path).convert("L").crop((left, top, right, bottom))
     if image.width < 90 or image.height < 90:
         raise ValueError("board crop too small")
-    grid = []
+
+    # Pre-extract all 81 cells
+    cells = []
     for r in range(9):
-        row = []
         for c in range(9):
             x0, x1 = round(c * image.width / 9), round((c + 1) * image.width / 9)
             y0, y1 = round(r * image.height / 9), round((r + 1) * image.height / 9)
-            cell = image.crop((x0, y0, x1, y1))
-            mx, my = max(1, cell.width // 7), max(1, cell.height // 7)
-            cell = ImageOps.autocontrast(cell.crop((mx, my, cell.width - mx, cell.height - my))).resize((120, 120))
-            result = subprocess.run(
-                ["tesseract", "stdin", "stdout", "--psm", "10", "-c", "tessedit_char_whitelist=123456789"],
-                input=_png_bytes(cell), capture_output=True, check=True,
-            ).stdout.decode(errors="replace").strip()
-            if result and result[0] == "9":
-                alternate = []
-                for psm in (8, 13):
-                    checked = subprocess.run(
-                        ["tesseract", "stdin", "stdout", "--psm", str(psm), "-c",
-                         "tessedit_char_whitelist=123456789"],
-                        input=_png_bytes(cell), capture_output=True, check=True,
-                    ).stdout.decode(errors="replace").strip()
-                    alternate.append(checked[0] if checked and checked[0] in "123456789" else "")
-                if alternate.count("5") > alternate.count("9"):
-                    result = "5"
-            row.append(int(result[0]) if result and result[0] in "123456789" else 0)
-        grid.append(row)
+            raw_cell = image.crop((x0, y0, x1, y1))
+            mx, my = max(1, raw_cell.width // 7), max(1, raw_cell.height // 7)
+            # Keep clean upscaling and remove colored/shaded cell background.
+            proc_cell = ImageOps.autocontrast(raw_cell.crop((mx, my, raw_cell.width - mx, raw_cell.height - my))).resize((120, 120))
+            cells.append((r, c, proc_cell, raw_cell))
+
+    def _ocr_cell(cell_img, psm):
+        return subprocess.run(
+            ["tesseract", "stdin", "stdout", "--psm", str(psm), "-c", "tessedit_char_whitelist=123456789"],
+            input=_png_bytes(cell_img), capture_output=True, check=True,
+        ).stdout.decode(errors="replace").strip()
+
+    def process_cell(args):
+        r, c, proc_cell, raw_cell = args
+        result = _ocr_cell(proc_cell, 10)
+        # Use alternate OCR for digits with common font confusion (3/6/8).
+        if result and result[0] in "368":
+            alternates = [_ocr_cell(proc_cell, psm) for psm in (8, 13)]
+            votes = [alt[0] for alt in alternates if alt and alt[0] in "123456789"]
+            if result[0] == "6" and votes.count("3") == 2:
+                result = "6"
+            else:
+                for digit in "368":
+                    if votes.count(digit) == 2:
+                        result = digit
+                        break
+        # When a blank cell fails primary recognition, check fallback PSM modes.
+        if not result or result[0] not in "123456789":
+            for psm in (8, 13, 7, 6):
+                alt = _ocr_cell(proc_cell, psm)
+                if alt and alt[0] in "123456789":
+                    result = alt
+                    break
+        # DEBUG
+        print(f"DEBUG OCR: r={r}, c={c}, initial={result[0] if result else 'empty'}", file=sys.stderr)
+        # 9 vs 5 confusion check
+        if result and result[0] == "9":
+            alternate = []
+            for psm in (8, 13):
+                checked = _ocr_cell(proc_cell, psm)
+                alternate.append(checked[0] if checked and checked[0] in "123456789" else "")
+            if alternate.count("5") > alternate.count("9"):
+                result = "5"
+        if result and result[0] in "69":
+            result = str(_resolve_ambiguous_digit(proc_cell, result[0]))
+        # 6 versus 0: use shape position plus a focused OCR reread. Avoid treating
+        # an 8 as 6 by a weak pixel ratio; balanced double loops are an 8.
+        if result and result[0] == "0":
+            result = str(_resolve_six_from_zero_or_eight(proc_cell, result[0], raw_cell))
+        print(f"DEBUG FINAL: r={r}, c={c}, final={result[0] if result else 'empty'}", file=sys.stderr)
+        return (r, c, int(result[0]) if result and result[0] in "123456789" else 0)
+
+    # Parallel OCR across all 81 cells
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        results = list(executor.map(process_cell, cells))
+
+    # Reconstruct grid in order
+    grid = [[0]*9 for _ in range(9)]
+    for r, c, val in results:
+        grid[r][c] = val
     return grid
 
 
@@ -120,7 +252,7 @@ def number_pad_coordinate(value, bounds):
     return (round(left + (value - .5) * (right - left) / 9), round((top + bottom) / 2))
 
 
-def build_input_script(grid, answer, board_bounds, pad_bounds=None, delay=0.12):
+def build_input_script(grid, answer, board_bounds, pad_bounds=None, delay=0.05):
     """Build one Android-shell command to input all blank cells with minimal ADB overhead."""
     if delay < 0:
         raise ValueError("delay cannot be negative")
@@ -138,9 +270,9 @@ def build_input_script(grid, answer, board_bounds, pad_bounds=None, delay=0.12):
         if delay:
             commands.append(f"sleep {delay:.3f}")
     # One shell invocation per batch instead of two ADB processes for every blank.
-    # Split batch every 16 blanks to keep Android shell command within safe size.
+    # Split batch every 32 blanks to keep Android shell command within safe size.
     per_blank = 3 if delay else 2
-    batch_size = max(1, min(16, 400 // per_blank))
+    batch_size = max(1, min(32, 800 // per_blank))
     chunks = [" && ".join(commands[i:i + batch_size * per_blank])
               for i in range(0, len(commands), batch_size * per_blank)]
     return chunks
@@ -224,7 +356,7 @@ def main():
     parser.add_argument("--serial", help="ADB serial; auto-select only device if omitted")
     parser.add_argument("--dry-run", action="store_true", help="print solution and taps; send no phone input")
     parser.add_argument("--confirm", action="store_true", help="required before sending phone input")
-    parser.add_argument("--delay", type=float, default=.12, help="seconds between cell inputs")
+    parser.add_argument("--delay", type=float, default=.05, help="seconds between cell inputs")
     args = parser.parse_args()
     if args.delay < 0:
         parser.error("--delay cannot be negative")
