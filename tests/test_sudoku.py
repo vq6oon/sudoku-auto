@@ -163,6 +163,27 @@ class ScreenshotOcrTests(unittest.TestCase):
                 grid = read_grid_from_image(path, (0, 0, 900, 900))
         self.assertEqual(grid[4][7], 6)
 
+    def test_blank_cells_skip_ocr_entirely(self):
+        from tempfile import TemporaryDirectory
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        image = synthetic_board(())  # 81 empty cells
+        calls = []
+
+        def ocr(command, **kwargs):
+            calls.append(command)
+            return SimpleNamespace(stdout=b"")
+
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "board.png"
+            image.save(path)
+            with patch("sudoku.subprocess.run", side_effect=ocr):
+                with patch("builtins.print"):
+                    grid = read_grid_from_image(path, (0, 0, 900, 900))
+        self.assertEqual([row for row in grid], [[0] * 9 for _ in range(9)])
+        self.assertEqual(calls, [], f"blank cells still invoked OCR: {len(calls)} calls")
+
     def test_ocr_uses_bounded_parallel_workers(self):
         from concurrent.futures import ThreadPoolExecutor
         from tempfile import TemporaryDirectory

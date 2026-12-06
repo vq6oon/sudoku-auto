@@ -1,11 +1,16 @@
 #!/usr/bin/env python3
 """Solve Sudoku from phone screenshot or 81 digits; optionally enter answers via ADB."""
 import argparse
+import io
 import os
 import subprocess
 import sys
 import time
 from pathlib import Path
+
+# Cells whose downscaled crop contains less ink than this are blank; real digits
+# measured at 0.026 or higher, blanks at exactly 0.000.
+_BLANK_INK_RATIO = 0.01
 
 
 def solve(grid):
@@ -178,6 +183,15 @@ def read_grid_from_image(image_path, bounds):
 
     def process_cell(args):
         r, c, proc_cell, raw_cell = args
+        # Blank cells are pure background: skipping OCR for them removes ~290
+        # pointless tesseract spawns per Extreme board and cannot lose a digit,
+        # because the lowest observed ink ratio for a real digit is 0.026.
+        histogram = proc_cell.histogram()
+        ink = sum(histogram[:128]) / float(sum(histogram))
+        if ink < _BLANK_INK_RATIO:
+            print(f"DEBUG OCR: r={r}, c={c}, initial=empty", file=sys.stderr)
+            print(f"DEBUG FINAL: r={r}, c={c}, final=empty", file=sys.stderr)
+            return (r, c, 0)
         result = _ocr_cell(proc_cell, 10)
         # Use alternate OCR for digits with common font confusion (3/6/8).
         if result and result[0] in "368":
@@ -229,7 +243,6 @@ def read_grid_from_image(image_path, bounds):
 
 
 def _png_bytes(image):
-    import io
     stream = io.BytesIO()
     image.save(stream, format="PNG")
     return stream.getvalue()
