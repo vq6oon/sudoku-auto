@@ -260,13 +260,16 @@ for ((PUZZLE_INDEX=1; PUZZLE_INDEX<=RUN_COUNT; PUZZLE_INDEX++)); do
     fi
     ARGS=(--grid "$GRID_OVERRIDE" --bounds "${BOARD_BOUNDS[@]}" --pad-bounds "${PAD_BOUNDS[@]}" --serial "$SERIAL")
   fi
-  "$PYTHON" "$ROOT/sudoku.py" "${ARGS[@]}" --delay "${SUDOKU_DELAY:-0.2}" --confirm
+  "$PYTHON" "$ROOT/sudoku.py" "${ARGS[@]}" --delay "${SUDOKU_DELAY:-0.05}" --confirm
 
 done
 
 # After the final puzzle the results screen is often covered by the feedback
 # prompt; clear it so the phone is left in a readable state.
 if [[ "$RUN_COUNT" -ge 1 && -z "$GRID_OVERRIDE" ]]; then
+  # The prompt fades in a couple of seconds after the last digit, so wait first
+  # and then check once instead of polling with a full-screen OCR each time.
+  sleep 3
   adb -s "$SERIAL" exec-out screencap -p > "$SCREEN"
   if tesseract "$SCREEN" stdout --psm 11 2>/dev/null | grep -Eqi 'Share Your Feedback'; then
     adb -s "$SERIAL" shell input tap 930 794

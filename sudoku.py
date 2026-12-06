@@ -282,6 +282,8 @@ def build_input_script(grid, answer, board_bounds, pad_bounds=None, delay=0.05):
         else:
             commands.append(f"input text {value}")
         if delay:
+            # The app must finish committing this cell before the next cell tap
+            # arrives; without the gap digits land on the wrong cell.
             commands.append(f"sleep {delay:.3f}")
     # One shell invocation per batch instead of two ADB processes for every blank.
     # Split batch every 32 blanks to keep Android shell command within safe size.
@@ -312,12 +314,14 @@ def _ocr_words(image_path, psm):
         ["tesseract", str(image_path), "stdout", "--psm", str(psm), "tsv"],
         check=True, capture_output=True, text=True,
     )
-    import csv
-    import io
-    rows = csv.DictReader(io.StringIO(result.stdout), delimiter="\t")
+    header = result.stdout.splitlines()[0].split("\t")
     words = []
-    for row in rows:
-        token = row.get("text", "").strip()
+    for line in result.stdout.splitlines()[1:]:
+        fields = line.split("\t")
+        if len(fields) != len(header):
+            continue
+        row = dict(zip(header, fields))
+        token = (row.get("text") or "").strip()
         if not token:
             continue
         try:

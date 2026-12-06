@@ -256,6 +256,17 @@ class OcrTextCenterTests(unittest.TestCase):
             self.assertIn("Puzzle count must be an integer from 1 to 99.", invalid.stderr)
 
     @patch("sudoku.subprocess.run")
+    def test_ocr_tsv_malformed_multiline_text_does_not_hide_later_words(self, run):
+        from sudoku import _ocr_words
+
+        header = "level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext\n"
+        malformed = "5\t1\t3\t1\t1\t2\t667\t37\t36\t33\t36\tbad\ntext\twith\textra\tcolumns\n"
+        valid = "5\t1\t9\t1\t1\t1\t440\t2049\t203\t41\t89.1\tExtreme\n"
+        run.return_value = SimpleNamespace(stdout=header + malformed + valid)
+        words = _ocr_words("screen.png", 11)
+        self.assertIn("extreme", [word["text"] for word in words])
+
+    @patch("sudoku.subprocess.run")
     def test_finds_two_word_button_when_tesseract_splits_words(self, run):
         run.return_value = SimpleNamespace(stdout=(
             "level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext\n"
